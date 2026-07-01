@@ -463,6 +463,22 @@ function getSelectedPartitions() {
   checked.forEach(chk => { if (chk.dataset.id) ids.add(chk.dataset.id); });
   return state.candidates.filter(c => ids.has(c.db+'|'+c.table+'|'+c.partition_name));
 }
+function toggleAllGroupRows(cb) {
+  document.querySelectorAll('.group-chk').forEach(chk => { chk.checked = cb.checked; });
+  toggleAllScanRows(cb);
+}
+
+function toggleTablePartitions(db, tbl, checked) {
+  // Toggle all partition checkboxes for this table
+  document.querySelectorAll('.scan-chk:not([disabled])').forEach(chk => {
+    if (!chk.dataset.id) return;
+    const c = state.candidates.find(x => (x.db+'|'+x.table+'|'+x.partition_name) === chk.dataset.id);
+    if (c && c.db === db && c.table === tbl) {
+      chk.checked = checked;
+    }
+  });
+}
+
 function selectVerifiedEmpty() {
   document.querySelectorAll('.scan-chk:not([disabled])').forEach(chk => {
     if (!chk.dataset.id) return;
@@ -627,10 +643,12 @@ function renderScanResults(res) {
   const groupList = Object.values(groups).sort((a, b) => b.total - a.total || a.db.localeCompare(b.db) || a.table.localeCompare(b.table));
   html += '<div style="margin-bottom:8px"><span style="font-size:12px;font-weight:600;color:var(--text-secondary);text-transform:uppercase;letter-spacing:.04em">按库/表统计 (' + groupList.length + ' 张表)</span></div>';
   html += '<table class="data-table" style="margin-bottom:16px"><thead><tr>' +
+    '<th style="width:30px"><input type="checkbox" onclick="toggleAllGroupRows(this)" title="全选/取消全选所有表" checked></th>' +
     '<th>库</th><th>表</th><th style="text-align:center">候选分区</th><th style="text-align:center">待优化</th><th style="text-align:center">已最优</th>' +
   '</tr></thead><tbody>';
   for (const g of groupList) {
     html += '<tr>' +
+      '<td><input type="checkbox" class="group-chk" checked data-db="' + g.db + '" data-tbl="' + g.table + '" onclick="toggleTablePartitions(\' + g.db + \', \' + g.table + \', this.checked)"></td>' +
       '<td class="mono">' + g.db + '</td>' +
       '<td class="mono">' + g.table + '</td>' +
       '<td style="text-align:center">' + g.total + '</td>' +

@@ -43,8 +43,8 @@ def _get_conn():
         password=cfg.get("password", ""),
         charset="utf8mb4",
         cursorclass=pymysql.cursors.DictCursor,
-        connect_timeout=10,
-        read_timeout=30,
+        connect_timeout=20,
+        read_timeout=300,
     )
 
 
@@ -239,7 +239,7 @@ def api_connect():
     try:
         conn = pymysql.connect(
             host=host, port=port, user=user, password=password,
-            charset="utf8mb4", connect_timeout=10,
+            charset="utf8mb4", connect_timeout=20,
         )
         with conn.cursor() as cur:
             cur.execute("SELECT 1")
@@ -417,6 +417,11 @@ def api_scan():
                     if dist_match:
                         dyn_dist_key = dist_match.group(1).strip().strip('`')
 
+                # 设置查询超时为 10 分钟，避免多分区表超时
+                try:
+                    _query("SET SESSION query_timeout = 600", db=db)
+                except:
+                    pass
                 part_rows = _query("SHOW PARTITIONS FROM `%s`" % tbl, db=db)
                 if not part_rows:
                     continue
