@@ -354,8 +354,8 @@ def _write_audit(audit_dir, db, tbl, pname, recovery_sql, drop_sql, add_sql, ok,
     with open(exec_log, "a") as f:
         status = "OK  " if ok else "FAIL"
         f.write("[%s] %s.%s.%s\n" % (status, db, tbl, pname))
-        f.write("  DROP: %s\n" % drop_sql)
-        f.write("  ADD:  %s\n" % add_sql)
+        f.write("  TEMP_ADD: %s\n" % drop_sql)
+        f.write("  REPLACE:  %s\n" % add_sql)
         if error:
             f.write("  ERROR: %s\n" % error)
         f.write("\n")
@@ -685,72 +685,87 @@ def api_execute_stream():
                 has_dd = part.get("has_double_dot", False)
                 kt = part.get("key_types", key_types)
 
-                # DROP
-                drop_sql = "ALTER TABLE `%s`.`%s` DROP PARTITION `%s`;" % (db, tbl, pname)
-                try:
-                    _execute("ALTER TABLE `%s` DROP PARTITION `%s`" % (tbl, pname), db=db)
-                except Exception as e:
-                    yield "data: %s\n\n" % json.dumps({
-                        "db": db, "table": tbl, "partition_name": pname,
-                        "step": "drop", "ok": False, "error": str(e),
-                    })
-                    fail += 1
-                    _write_audit(audit_dir, db, tbl, pname, _generate_recovery_sql(part), drop_sql, "(未执行)", False, str(e), part)
-                    continue
+                # STEP 1: 生成临时分区名 + ADD TEMPORARY PARTITION
+                temp_name = "ot_" + pname
+                if len(temp_name) > 50:
+                    temp_name = "ot_" + pname[:46]
 
-                # ADD
+                # 清理可能的残留临时分区（上次失败遗留）
+                try:
+                    _execute("ALTER TABLE `%s` DROP TEMPORARY PARTITION `%s`" % (tbl, temp_name), db=db)
+                except:
+                    pass
+
+                drop_sql = ""  # placeholder
                 partition_type = part.get("partition_type", "RANGE")
                 if partition_type == "LIST":
                     list_vals = part.get("list_values", "")
                     dc = "DISTRIBUTED BY RANDOM" if dist_key == "RANDOM" else "DISTRIBUTED BY HASH(%s)" % dist_key
+                    sql_add = (
+                        "ALTER TABLE `%s` ADD TEMPORARY PARTITION `%s` "
+                        "VALUES IN (%s) "
+                        + dc + " BUCKETS 1"
+                    ) % (tbl, temp_name, list_vals)
                     try:
-                        sql_add = (
-                            "ALTER TABLE `%s` ADD PARTITION `%s` "
-                            "VALUES IN (%s) "
-                            + dc + " BUCKETS 1"
-                        ) % (tbl, pname, list_vals)
                         _execute(sql_add, db=db)
                     except Exception as e:
                         yield "data: %s\n\n" % json.dumps({
                             "db": db, "table": tbl, "partition_name": pname,
-                            "step": "add", "ok": False, "error": str(e),
+                            "step": "temp_add", "ok": False, "error": str(e),
                         })
                         fail += 1
-                        _write_audit(audit_dir, db, tbl, pname, _generate_recovery_sql(part), drop_sql, sql_add, False, str(e), part)
+                        _write_audit(audit_dir, db, tbl, pname, _generate_recovery_sql(part), sql_add, "(未替换)", False, str(e), part)
                         continue
                 else:
                     fmt_end = _format_values(end_key_raw, kt)
                     dc = "DISTRIBUTED BY RANDOM" if dist_key == "RANDOM" else "DISTRIBUTED BY HASH(%s)" % dist_key
                     first_kt = key_types.split(",")[0].strip() if key_types else ""
+                    if start_key_raw and has_dd and not _is_type_min(start_key_raw, first_kt):
+                        fmt_start = _format_values(start_key_raw, kt)
+                        sql_add = (
+                            "ALTER TABLE `%s` ADD TEMPORARY PARTITION `%s` "
+                            "VALUES [(%s), (%s)) "
+                            + dc + " BUCKETS 1"
+                        ) % (tbl, temp_name, fmt_start, fmt_end)
+                    else:
+                        sql_add = (
+                            "ALTER TABLE `%s` ADD TEMPORARY PARTITION `%s` "
+                            "VALUES LESS THAN (%s) "
+                            + dc + " BUCKETS 1"
+                        ) % (tbl, temp_name, fmt_end)
                     try:
-                        if start_key_raw and has_dd and not _is_type_min(start_key_raw, first_kt):
-                            fmt_start = _format_values(start_key_raw, kt)
-                            sql_add = (
-                                "ALTER TABLE `%s` ADD PARTITION `%s` "
-                                "VALUES [(%s), (%s)) "
-                                + dc + " BUCKETS 1"
-                            ) % (tbl, pname, fmt_start, fmt_end)
-                        else:
-                            sql_add = (
-                                "ALTER TABLE `%s` ADD PARTITION `%s` "
-                                "VALUES LESS THAN (%s) "
-                                + dc + " BUCKETS 1"
-                            ) % (tbl, pname, fmt_end)
                         _execute(sql_add, db=db)
                     except Exception as e:
                         yield "data: %s\n\n" % json.dumps({
                             "db": db, "table": tbl, "partition_name": pname,
-                            "step": "add", "ok": False, "error": str(e),
+                            "step": "temp_add", "ok": False, "error": str(e),
                         })
                         fail += 1
-                        _write_audit(audit_dir, db, tbl, pname, _generate_recovery_sql(part), drop_sql, sql_add, False, str(e), part)
+                        _write_audit(audit_dir, db, tbl, pname, _generate_recovery_sql(part), sql_add, "(未替换)", False, str(e), part)
                         continue
 
-                add_sql_done = sql_add if 'sql_add' in dir() else "(ADD SQL)"
-                _write_audit(audit_dir, db, tbl, pname, _generate_recovery_sql(part), drop_sql, sql_add, True, part=part)
+                # STEP 2: REPLACE PARTITION（交换临时分区和原分区）
+                replace_sql = "ALTER TABLE `%s`.`%s` REPLACE PARTITION (`%s`) WITH TEMPORARY PARTITION (`%s`)" % (db, tbl, pname, temp_name)
+                try:
+                    _execute("ALTER TABLE `%s` REPLACE PARTITION (`%s`) WITH TEMPORARY PARTITION (`%s`)" % (tbl, pname, temp_name), db=db)
+                except Exception as e:
+                    # REPLACE 失败：清理临时分区
+                    try:
+                        _execute("ALTER TABLE `%s` DROP TEMPORARY PARTITION `%s`" % (tbl, temp_name), db=db)
+                    except:
+                        pass
+                    yield "data: %s\n\n" % json.dumps({
+                        "db": db, "table": tbl, "partition_name": pname,
+                        "step": "replace", "ok": False, "error": str(e),
+                    })
+                    fail += 1
+                    _write_audit(audit_dir, db, tbl, pname, _generate_recovery_sql(part), sql_add, replace_sql, False, str(e), part)
+                    continue
+
+                _write_audit(audit_dir, db, tbl, pname, _generate_recovery_sql(part), sql_add, replace_sql, True, part=part)
                 yield "data: %s\n\n" % json.dumps({
                     "db": db, "table": tbl, "partition_name": pname,
-                    "step": "drop_add", "ok": True, "error": None,
+                    "step": "temp_replace", "ok": True, "error": None,
                 })
                 success += 1
 
@@ -818,17 +833,16 @@ def api_execute():
             has_dd = part.get("has_double_dot", False)
             kt = part.get("key_types", key_types)
 
-            # DROP
-            drop_sql = "ALTER TABLE `%s`.`%s` DROP PARTITION `%s`;" % (db, tbl, pname)
+            # STEP 1: 生成临时分区名（后续在 ADD 时使用）
+            temp_name = "ot_" + pname
+            if len(temp_name) > 50:
+                temp_name = "ot_" + pname[:46]
+            # 清理可能的残留临时分区
             try:
-                _execute("ALTER TABLE `%s` DROP PARTITION `%s`" % (tbl, pname), db=db)
-            except Exception as e:
-                results.append({
-                    "db": db, "table": tbl, "partition_name": pname,
-                    "step": "drop", "ok": False, "error": str(e),
-                })
-                _write_audit(audit_dir, db, tbl, pname, _generate_recovery_sql(part), drop_sql, "(未执行)", False, str(e), part)
-                continue
+                _execute("ALTER TABLE `%s` DROP TEMPORARY PARTITION `%s`" % (tbl, temp_name), db=db)
+            except:
+                pass
+            drop_sql = ""  # placeholder
 
             # ADD
             partition_type = part.get("partition_type", "RANGE")
@@ -845,9 +859,9 @@ def api_execute():
                 except Exception as e:
                     results.append({
                         "db": db, "table": tbl, "partition_name": pname,
-                        "step": "add", "ok": False, "error": str(e),
+                        "step": "temp_add", "ok": False, "error": str(e),
                     })
-                    _write_audit(audit_dir, db, tbl, pname, _generate_recovery_sql(part), drop_sql, sql_add, False, str(e), part)
+                    _write_audit(audit_dir, db, tbl, pname, _generate_recovery_sql(part), sql_add, "(未替换)", False, str(e), part)
                     continue
             else:
                 fmt_end = _format_values(end_key_raw, kt)
@@ -876,10 +890,26 @@ def api_execute():
                     _write_audit(audit_dir, db, tbl, pname, _generate_recovery_sql(part), drop_sql, sql_add, False, str(e), part)
                     continue
 
-            _write_audit(audit_dir, db, tbl, pname, _generate_recovery_sql(part), drop_sql, sql_add, True, part=part)
+            # STEP 2: REPLACE PARTITION
+            replace_sql = "ALTER TABLE `%s`.`%s` REPLACE PARTITION (`%s`) WITH TEMPORARY PARTITION (`%s`)" % (db, tbl, pname, temp_name)
+            try:
+                _execute("ALTER TABLE `%s` REPLACE PARTITION (`%s`) WITH TEMPORARY PARTITION (`%s`)" % (tbl, pname, temp_name), db=db)
+            except Exception as e:
+                try:
+                    _execute("ALTER TABLE `%s` DROP TEMPORARY PARTITION `%s`" % (tbl, temp_name), db=db)
+                except:
+                    pass
+                results.append({
+                    "db": db, "table": tbl, "partition_name": pname,
+                    "step": "replace", "ok": False, "error": str(e),
+                })
+                _write_audit(audit_dir, db, tbl, pname, _generate_recovery_sql(part), sql_add, replace_sql, False, str(e), part)
+                continue
+
+            _write_audit(audit_dir, db, tbl, pname, _generate_recovery_sql(part), sql_add, replace_sql, True, part=part)
             results.append({
                 "db": db, "table": tbl, "partition_name": pname,
-                "step": "drop_add", "ok": True, "error": None,
+                "step": "temp_replace", "ok": True, "error": None,
             })
 
         # 表级别恢复动态分区
