@@ -1,0 +1,831 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Doris 空分区优化工具</title>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#f5f6f8;--surface:#fff;--border:#e2e5ea;
+  --text:#1a1d23;--text-secondary:#5f6876;--text-muted:#8b94a3;
+  --accent:#2563eb;--accent-hover:#1d4ed8;--accent-bg:#eff6ff;
+  --success:#16a34a;--success-bg:#f0fdf4;--success-border:#bbf7d0;
+  --warn:#d97706;--warn-bg:#fffbeb;--warn-border:#fde68a;
+  --danger:#dc2626;--danger-bg:#fef2f2;--danger-border:#fecaca;
+  --info:#6b7280;--info-bg:#f9fafb;
+  --radius:8px;--radius-sm:5px;
+  --shadow-sm:0 1px 2px rgba(0,0,0,.05);
+  --shadow:0 1px 3px rgba(0,0,0,.08),0 1px 2px rgba(0,0,0,.04);
+}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);line-height:1.5;min-height:100vh;display:flex}
+/* Sidebar */
+.sidebar{width:320px;min-width:320px;background:var(--surface);border-right:1px solid var(--border);display:flex;flex-direction:column;height:100vh;position:sticky;top:0;overflow-y:auto;z-index:10}
+.sidebar-header{padding:16px 20px;border-bottom:1px solid var(--border)}
+.sidebar-header h1{font-size:15px;font-weight:700;letter-spacing:-0.01em}
+.sidebar-header .ver{font-size:11px;color:var(--text-muted)}
+.sidebar-body{flex:1;overflow-y:auto;padding:12px}
+/* Main */
+.main{flex:1;display:flex;flex-direction:column;min-width:0;overflow-y:auto}
+.main-header{padding:16px 24px;border-bottom:1px solid var(--border);background:var(--surface);display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.main-body{flex:1;padding:20px 24px}
+/* Form elements */
+label{display:block;font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:4px;text-transform:uppercase;letter-spacing:.03em}
+input,select{width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);font-size:13px;font-family:inherit;color:var(--text);background:var(--surface);outline:none;transition:border-color .15s}
+input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(37,99,235,.1)}
+.form-group{margin-bottom:10px}
+.form-row{display:flex;gap:8px}
+.form-row>*{flex:1}
+/* Buttons */
+.btn{display:inline-flex;align-items:center;gap:6px;padding:7px 14px;border:none;border-radius:var(--radius-sm);font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;transition:all .12s;white-space:nowrap}
+.btn:disabled{opacity:.45;cursor:not-allowed;pointer-events:none}
+.btn-primary{background:var(--accent);color:#fff}
+.btn-primary:hover:not(:disabled){background:var(--accent-hover)}
+.btn-ghost{background:transparent;color:var(--text-secondary);border:1px solid var(--border)}
+.btn-ghost:hover:not(:disabled){background:var(--bg);color:var(--text)}
+.btn-success{background:var(--success);color:#fff}
+.btn-success:hover:not(:disabled){background:#15803d}
+.btn-danger{background:var(--danger);color:#fff}
+.btn-danger:hover:not(:disabled){background:#b91c1c}
+.btn-sm{padding:4px 10px;font-size:12px}
+.btn-xs{padding:2px 6px;font-size:11px}
+/* Sections */
+.section-title{font-size:12px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em;padding:8px 0 6px;margin-top:4px}
+/* Tree */
+.db-tree-item{margin-bottom:2px}
+.db-tree-header{display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:var(--radius-sm);cursor:pointer;font-size:13px;transition:background .1s}
+.db-tree-header:hover{background:var(--bg)}
+.db-tree-header .icon{width:16px;text-align:center;font-size:11px;color:var(--text-muted);transition:transform .15s}
+.db-tree-header .icon.open{transform:rotate(90deg)}
+.db-tree-toggle{width:14px;height:14px;border:1px solid var(--border);border-radius:3px;cursor:pointer;flex-shrink:0}
+.db-tree-toggle.checked{background:var(--accent);border-color:var(--accent)}
+.db-name{font-weight:500;font-size:13px}
+.db-count{font-size:11px;color:var(--text-muted);margin-left:auto}
+.tbl-list{display:none;padding-left:22px}
+.tbl-list.open{display:block}
+.tbl-item{display:flex;align-items:center;gap:6px;padding:4px 8px;border-radius:var(--radius-sm);cursor:pointer;font-size:13px;transition:background .1s}
+.tbl-item:hover{background:var(--bg)}
+.tbl-toggle{width:13px;height:13px;border:1px solid var(--border);border-radius:3px;cursor:pointer;flex-shrink:0}
+.tbl-toggle.checked{background:var(--accent);border-color:var(--accent)}
+/* Stats bar */
+.stats-bar{display:flex;gap:12px;flex-wrap:wrap}
+.stat-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:12px 16px;min-width:100px;flex:1}
+.stat-card .stat-num{font-size:24px;font-weight:700;line-height:1.2}
+.stat-card .stat-label{font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.03em}
+.stat-card.total .stat-num{color:var(--text)}
+.stat-card.empty .stat-num{color:var(--success)}
+.stat-card.data .stat-num{color:var(--danger)}
+.stat-card.error .stat-num{color:var(--warn)}
+/* Table */
+.data-table{width:100%;border-collapse:collapse;font-size:13px;background:var(--surface);border-radius:var(--radius);overflow:hidden;box-shadow:var(--shadow-sm)}
+.data-table th{text-align:left;padding:9px 12px;background:var(--info-bg);font-size:11px;font-weight:600;color:var(--text-secondary);text-transform:uppercase;letter-spacing:.03em;border-bottom:1px solid var(--border);white-space:nowrap}
+.data-table td{padding:7px 12px;border-bottom:1px solid var(--border);vertical-align:middle}
+.data-table tr:last-child td{border-bottom:none}
+.data-table .mono{font-family:"SF Mono","Fira Code","Consolas",monospace;font-size:12px}
+.range-text{font-size:11px;color:var(--text-muted);max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.badge{display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600}
+.badge-empty{background:var(--success-bg);color:var(--success);border:1px solid var(--success-border)}
+.badge-data{background:var(--danger-bg);color:var(--danger);border:1px solid var(--danger-border)}
+.badge-pending{background:var(--info-bg);color:var(--info);border:1px solid var(--border)}
+.badge-ok{background:var(--success-bg);color:var(--success)}
+.badge-fail{background:var(--danger-bg);color:var(--danger)}
+.badge-dyn{background:var(--accent-bg);color:var(--accent);font-size:10px}
+/* Progress */
+.progress-bar{width:100%;height:4px;background:var(--border);border-radius:2px;margin-top:8px;overflow:hidden}
+.progress-bar .fill{height:100%;background:var(--accent);border-radius:2px;transition:width .3s}
+/* Empty state */
+.empty-state{text-align:center;padding:48px 24px;color:var(--text-muted)}
+.empty-state .icon{font-size:32px;margin-bottom:12px}
+/* Alert */
+.alert{padding:10px 14px;border-radius:var(--radius-sm);font-size:13px;margin-bottom:10px;display:flex;align-items:flex-start;gap:8px}
+.alert-error{background:var(--danger-bg);color:var(--danger);border:1px solid var(--danger-border)}
+.alert-warn{background:var(--warn-bg);color:var(--warn);border:1px solid var(--warn-border)}
+.alert-info{background:var(--accent-bg);color:var(--accent);border:1px solid #bfdbfe}
+/* Tooltip */
+.tooltip{position:relative}
+.tooltip::after{content:attr(data-tip);position:absolute;bottom:100%;left:50%;transform:translateX(-50%);background:var(--text);color:#fff;font-size:11px;padding:4px 8px;border-radius:4px;white-space:nowrap;opacity:0;pointer-events:none;transition:opacity .12s}
+.tooltip:hover::after{opacity:1}
+/* Spinner */
+@keyframes spin{to{transform:rotate(360deg)}}
+.spinner{width:16px;height:16px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin .6s linear infinite;display:inline-block}
+/* Connection status */
+.conn-dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex-shrink:0}
+.conn-dot.on{background:var(--success)}
+.conn-dot.off{background:var(--border)}
+.conn-info{font-size:11px;color:var(--text-muted)}
+/* Tree refresh buttons */
+.tree-refresh-btn{color:var(--text-muted);transition:color .15s}.tree-refresh-btn:hover{color:var(--accent)}
+.db-refresh-btn{color:var(--text-muted);opacity:0;transition:opacity .15s}.db-tree-header:hover .db-refresh-btn{opacity:1}
+.db-refresh-btn:hover{color:var(--accent)}
+
+/* Select all bar */
+.select-bar{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-secondary);padding:4px 0}
+/* Log output */
+.exec-log{background:#1a1d23;color:#e5e7eb;font-family:"SF Mono","Fira Code","Consolas",monospace;font-size:12px;padding:12px 16px;border-radius:var(--radius);max-height:320px;overflow-y:auto;white-space:pre-wrap;word-break:break-all}
+.row-optimized td{color:var(--text-muted);font-style:italic}
+</style>
+</head>
+<body>
+
+<!-- Sidebar -->
+<aside class="sidebar" id="sidebar">
+  <div class="sidebar-header">
+    <h1>Doris 空分区优化</h1>
+    <span class="ver">Web v1.0</span>
+  </div>
+  <div class="sidebar-body">
+    <!-- Connection -->
+    <div class="section-title">连接配置</div>
+    <div id="conn-status" class="conn-info" style="margin-bottom:8px">
+      <span class="conn-dot off"></span> 未连接
+    </div>
+    <form id="conn-form" onsubmit="return false">
+      <div class="form-row">
+        <div class="form-group" style="flex:2"><label>Host</label><input id="conn-host" value="127.0.0.1"></div>
+        <div class="form-group" style="flex:1"><label>Port</label><input id="conn-port" value="9030"></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label>User</label><input id="conn-user" value="root"></div>
+        <div class="form-group"><label>Password</label><input id="conn-password" type="password"></div>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <button class="btn btn-primary" id="btn-connect" style="flex:1">连接</button>
+        <button class="btn btn-ghost btn-sm" id="btn-disconnect" disabled>断开</button>
+      </div>
+    </form>
+
+    <!-- Tree -->
+    <div class="section-title" style="margin-top:16px">数据库 / 表 <span class="tree-refresh-btn" onclick="refreshAll()" title="刷新全部库表列表" style="cursor:pointer;margin-left:8px;font-size:13px">⟳</span></div>
+    <div id="tree-loading" style="display:none;text-align:center;padding:12px"><span class="spinner"></span></div>
+    <div id="tree-container"></div>
+
+    <!-- Cutoff -->
+    <div class="section-title" style="margin-top:16px">过期阈值</div>
+    <div class="form-group">
+      <label>分区结束日期在多少天之前</label>
+      <input id="cutoff-days" type="number" value="7" min="1" max="3650">
+    </div>
+    <div class="section-title" style="margin-top:12px">扫描范围</div>
+    <div class="form-group">
+      <label style="margin-bottom:6px">
+        <input type="radio" name="scan-scope" value="all" onchange="state.scanScope=this.value"> 所有分区表（RANGE + LIST）
+      </label>
+      <label style="margin-bottom:0">
+        <input type="radio" name="scan-scope" value="range" checked onchange="state.scanScope=this.value"> 仅 RANGE 分区表
+      </label>
+    </div>
+  </div>
+</aside>
+
+<!-- Main -->
+<main class="main">
+  <div class="main-header" id="action-bar">
+    <button class="btn btn-primary" id="btn-scan" disabled>🔍 扫描空分区</button>
+    <button class="btn btn-ghost" id="btn-verify-all" disabled>🧪 验证选中 (COUNT)</button>
+    <button class="btn btn-success" id="btn-execute" disabled>⚡ 执行优化</button>
+    <button class="btn btn-danger btn-sm" id="btn-stop" style="display:none" onclick="abortOperation()">⏹ 终止</button>
+    <span style="margin-left:auto;font-size:12px;color:var(--text-muted)" id="info-text">请先连接 Doris 并选择库/表</span>
+  </div>
+  <div class="main-body" id="main-body">
+    <div class="empty-state">
+      <div class="icon">📋</div>
+      <div>在左侧配置连接信息，选择数据库和表，然后开始扫描</div>
+    </div>
+  </div>
+</main>
+
+<script>
+// ── State ──
+const state = {
+  connected: false,
+  databases: [],
+  tables: {},       // {db: [table_names]}
+  selected: {},     // selected[db]: null = all selected, Set() = none selected, Set(...) = specific
+  candidates: [],
+  cutoffDays: 7,
+  scanScope: 'range',
+  currentAbort: null,
+  executeCompleted: new Set(),
+};
+
+// ── Helpers ──
+const $ = s => document.querySelector(s);
+const $$ = s => document.querySelectorAll(s);
+const api = (url, opts={}) => fetch(url, {
+  headers: {'Content-Type':'application/json'},
+  ...opts,
+}).then(r => r.json()).catch(e => ({ok:false, error:e.message}));
+
+function show(el) { if (typeof el === 'string') el = $(el); if (el) el.style.display = ''; }
+function hide(el) { if (typeof el === 'string') el = $(el); if (el) el.style.display = 'none'; }
+function enable(el) { if (typeof el === 'string') el = $(el); if (el) el.disabled = false; }
+function disable(el) { if (typeof el === 'string') el = $(el); if (el) el.disabled = true; }
+
+function setConnStatus(connected, host, user) {
+  state.connected = connected;
+  const dot = $('#conn-status .conn-dot');
+  dot.className = 'conn-dot ' + (connected ? 'on' : 'off');
+  $('#conn-status').innerHTML = '<span class="conn-dot ' + (connected ? 'on' : 'off') + '"></span> ' +
+    (connected ? ('已连接 ' + user + '@' + host) : '未连接');
+  enable(connected ? '#btn-disconnect' : '#btn-connect');
+  disable(connected ? '#btn-connect' : '#btn-disconnect');
+  if (!connected) {
+    disable('#btn-scan'); disable('#btn-verify-all'); disable('#btn-execute');
+    $('#tree-container').innerHTML = '';
+    state.databases = []; state.tables = {}; state.selected = {};
+  }
+}
+
+// ── Connection ──
+$('#btn-connect').onclick = async () => {
+  const host = $('#conn-host').value.trim();
+  const port = $('#conn-port').value.trim();
+  const user = $('#conn-user').value.trim();
+  const password = $('#conn-password').value;
+  if (!host || !port) return;
+  disable('#btn-connect');
+  const res = await api('/api/connect', {
+    method:'POST', body:JSON.stringify({host,port,user,password}),
+  });
+  if (res.ok) {
+    setConnStatus(true, host, user);
+    loadDatabases();
+  } else {
+    alert('连接失败: '+res.error);
+    enable('#btn-connect');
+  }
+};
+
+$('#btn-disconnect').onclick = async () => {
+  await api('/api/disconnect', {method:'POST'});
+  setConnStatus(false);
+};
+
+// ── Database Tree ──
+async function loadDatabases() {
+  show('#tree-loading'); $('#tree-container').innerHTML = '';
+  const res = await api('/api/databases');
+  hide('#tree-loading');
+  if (!res.ok) { alert('获取数据库失败: '+res.error); return; }
+  state.databases = res.databases;
+  state.selected = {};
+  for (const db of state.databases) state.selected[db] = new Set();
+  renderTree();
+}
+
+function renderTree() {
+  const c = $('#tree-container');
+  c.innerHTML = '';
+  for (const db of state.databases) {
+    const sel = state.selected[db];
+    const allSelected = (sel === null);
+    const hasTables = state.tables[db] && state.tables[db].length > 0;
+    const expanded = sessionStorage.getItem('tree_expand_'+db) === '1';
+
+    const div = document.createElement('div');
+    div.className = 'db-tree-item';
+    div.innerHTML =
+      '<div class="db-tree-header" data-db="'+db+'">' +
+        '<span class="toggle-box '+(allSelected?'checked':'')+'" data-action="toggle-db"></span>' +
+        '<span class="icon'+(expanded?' open':'')+'">▶</span>' +
+        '<span class="db-name">'+db+'</span>' +
+        '<span class="db-refresh-btn" onclick="event.stopPropagation();refreshDB(\''+db+'\')" title="刷新该库表列表" style="cursor:pointer;margin-left:4px;font-size:12px;color:var(--text-muted)">⟳</span>' +
+        '<span class="db-count">'+(hasTables ? state.tables[db].length+' 表' : '点击加载')+'</span>' +
+      '</div>' +
+      '<div class="tbl-list'+(expanded?' open':'')+'" data-db-list="'+db+'"><div class="tbl-loading" style="padding:4px 0;font-size:11px;color:var(--text-muted)"></div></div>';
+    c.appendChild(div);
+  }
+
+  // Toggle DB selection
+  c.querySelectorAll('[data-action="toggle-db"]').forEach(box => {
+    box.onclick = async (e) => {
+      e.stopPropagation();
+      const db = box.parentElement.dataset.db;
+      if (!state.tables[db]) {
+        await loadTables(db);
+        renderTree();
+        return;
+      }
+      const sel = state.selected[db];
+      if (sel === null) {
+        // was "all" → deselect all (none selected)
+        state.selected[db] = new Set();
+      } else if (sel.size === 0) {
+        // was "none" → select all
+        state.selected[db] = null;
+      } else {
+        // was specific → select all
+        state.selected[db] = null;
+      }
+      updateTreeCheckboxes(db);
+      updateScanButton();
+    };
+  });
+
+  // Expand DB
+  c.querySelectorAll('.db-tree-header').forEach(hdr => {
+    hdr.onclick = async (e) => {
+      if (e.target.closest('[data-action]')) return;
+      const db = hdr.dataset.db;
+      if (!state.tables[db]) {
+        await loadTables(db);
+      }
+      const list = c.querySelector('[data-db-list="'+db+'"]');
+      const icon = hdr.querySelector('.icon');
+      const isOpen = list.classList.toggle('open');
+      icon.classList.toggle('open', isOpen);
+      sessionStorage.setItem('tree_expand_'+db, isOpen ? '1' : '0');
+      if (isOpen && state.tables[db]) {
+        renderTableList(db);
+      }
+    };
+  });
+
+  // Pre-expand first DB with tables
+  for (const db of state.databases) {
+    if (state.tables[db] && expanded) renderTableList(db);
+  }
+}
+
+async function loadTables(db) {
+  const res = await api('/api/tables/'+encodeURIComponent(db));
+  if (res.ok) {
+    state.tables[db] = res.tables;
+    if (state.selected[db] === null) state.selected[db] = null; // keep all selected
+  }
+  renderTableList(db);
+  const icon = document.querySelector('[data-db="'+db+'"] .icon');
+  if (icon) icon.classList.add('open');
+  const list = document.querySelector('[data-db-list="'+db+'"]');
+  if (list) list.classList.add('open');
+}
+
+function renderTableList(db) {
+  const list = document.querySelector('[data-db-list="'+db+'"]');
+  if (!list) return;
+  const tables = state.tables[db] || [];
+  const sel = state.selected[db];
+  const allSelected = (sel === null);
+
+  let html = '';
+  if (tables.length > 0) {
+    html += '<div class="select-bar"><span style="cursor:pointer;color:var(--accent)" onclick="selectAllTables(\''+db+'\')">全选</span> · <span style="cursor:pointer;color:var(--accent)" onclick="deselectAllTables(\''+db+'\')">取消全选</span></div>';
+  }
+  for (const tbl of tables) {
+    const checked = allSelected || (sel !== null && sel.has(tbl));
+    html += '<div class="tbl-item" data-db="'+db+'" data-tbl="'+tbl+'">' +
+      '<span class="tbl-toggle'+(checked?' checked':'')+'" data-action="toggle-tbl"></span>' +
+      '<span>'+tbl+'</span>' +
+    '</div>';
+  }
+  list.innerHTML = html;
+
+  list.querySelectorAll('[data-action="toggle-tbl"]').forEach(toggle => {
+    toggle.onclick = (e) => {
+      e.stopPropagation();
+      const item = toggle.parentElement;
+      const d = item.dataset.db, t = item.dataset.tbl;
+      const s = state.selected[d];
+      if (s === null) {
+        // was all selected → deselect all except this one
+        state.selected[d] = new Set(state.tables[d].filter(x => x !== t));
+      } else if (s.size === 0) {
+        // was none → select just this one
+        state.selected[d] = new Set([t]);
+      } else {
+        if (s.has(t)) s.delete(t); else s.add(t);
+        if (s.size === state.tables[d].length) state.selected[d] = null;
+        if (s.size === 0) state.selected[d] = new Set();
+      }
+      updateTreeCheckboxes(d);
+      updateScanButton();
+    };
+  });
+}
+
+function selectAllTables(db) {
+  state.selected[db] = null;
+  updateTreeCheckboxes(db);
+  updateScanButton();
+}
+
+function deselectAllTables(db) {
+  state.selected[db] = new Set();
+  updateTreeCheckboxes(db);
+  updateScanButton();
+}
+
+function updateTreeCheckboxes(db) {
+  const sel = state.selected[db];
+  const allSelected = (sel === null);
+  const dbBox = document.querySelector('[data-db="'+db+'"] .toggle-box');
+  if (dbBox) dbBox.className = 'toggle-box' + (allSelected ? ' checked' : '');
+
+  const list = document.querySelector('[data-db-list="'+db+'"]');
+  if (!list) return;
+  list.querySelectorAll('.tbl-toggle').forEach(toggle => {
+    const item = toggle.parentElement;
+    const t = item.dataset.tbl;
+    const checked = allSelected || (sel !== null && sel.has(t));
+    toggle.className = 'tbl-toggle' + (checked ? ' checked' : '');
+  });
+}
+
+function getSelections() {
+  const selections = [];
+  for (const db of state.databases) {
+    const sel = state.selected[db];
+    if (sel === undefined) continue; // not loaded
+    if (sel === null) {
+      // all tables in this db
+      selections.push({db, tables: []});
+    } else if (sel.size > 0) {
+      selections.push({db, tables: [...sel]});
+    }
+    // sel.size === 0 means none selected — skip
+  }
+  return selections;
+}
+
+function updateScanButton() {
+  const sels = getSelections();
+  const hasSelection = sels.length > 0;
+  if (state.connected && hasSelection) enable('#btn-scan'); else disable('#btn-scan');
+}
+
+// ── Checkbox helpers ──
+function toggleAllScanRows(cb) {
+  document.querySelectorAll('.scan-chk:not([disabled])').forEach(chk => { chk.checked = cb.checked; });
+}
+function getSelectedPartitions() {
+  const checked = document.querySelectorAll('.scan-chk:checked');
+  const ids = new Set();
+  checked.forEach(chk => { if (chk.dataset.id) ids.add(chk.dataset.id); });
+  return state.candidates.filter(c => ids.has(c.db+'|'+c.table+'|'+c.partition_name));
+}
+function selectVerifiedEmpty() {
+  document.querySelectorAll('.scan-chk:not([disabled])').forEach(chk => {
+    if (!chk.dataset.id) return;
+    const c = state.candidates.find(x => (x.db+'|'+x.table+'|'+x.partition_name) === chk.dataset.id);
+    chk.checked = c && c.count_verified && c.count_result === 0;
+  });
+}
+
+// ── Refresh ──
+function refreshAll() {
+  state.tables = {};
+  state.selected = {};
+  loadDatabases();
+}
+
+async function refreshDB(db) {
+  const savedSel = state.selected[db];
+  await loadTables(db);
+  // Restore selection, filtering out tables that no longer exist
+  if (savedSel === null) {
+    state.selected[db] = null;
+  } else if (savedSel.size > 0) {
+    const currentTables = state.tables[db] || [];
+    const filtered = new Set([...savedSel].filter(t => currentTables.includes(t)));
+    state.selected[db] = filtered.size === currentTables.length ? null : filtered;
+  } else {
+    state.selected[db] = new Set();
+  }
+  updateTreeCheckboxes(db);
+  updateScanButton();
+}
+
+// ── SSE stream reader ──
+async function consumeSSE(response, onData, onDone) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  while (true) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, {stream: true});
+    const lines = buffer.split('\n');
+    buffer = lines.pop() || '';
+    for (const line of lines) {
+      if (line.startsWith('data: ')) {
+        try {
+          const data = JSON.parse(line.slice(6));
+          if (data.status === 'done') { if (onDone) onDone(data); }
+          else { if (onData) onData(data); }
+        } catch(e) {}
+      }
+    }
+  }
+}
+
+function updateVerifyRow(data) {
+  const id = data.db + '|' + data.table + '|' + data.partition_name;
+  const row = document.querySelector('.data-table tbody tr[data-id="' + id + '"]');
+  if (!row) return;
+  const td = row.querySelector('td:last-child');
+  if (data.is_empty) {
+    td.innerHTML = '<span class="badge badge-empty">COUNT=0 ✓</span>';
+  } else if (data.error) {
+    td.innerHTML = '<span class="badge badge-fail" title="' + data.error + '">错误</span>';
+  } else {
+    td.innerHTML = '<span class="badge badge-data">COUNT=' + data.count + ' ⚠</span>';
+  }
+}
+
+function updateExecuteRow(data) {
+  if (!data.db || !data.table) return;
+  // Only for partition-level results
+  if (!data.partition_name) return;
+  const id = data.db + '|' + data.table + '|' + data.partition_name;
+  const row = document.querySelector('.data-table tbody tr[data-id="' + id + '"]');
+  if (!row) return;
+  const td = row.querySelector('td:last-child');
+  if (data.ok) {
+    td.innerHTML = '<span class="badge badge-ok">完成</span>';
+  } else {
+    td.innerHTML = '<span class="badge badge-fail" title="' + (data.error || '') + '">失败</span>';
+  }
+}
+
+function showStopButton() { show('#btn-stop'); }
+function hideStopButton() { hide('#btn-stop'); }
+function abortOperation() {
+  if (state.currentAbort) {
+    state.currentAbort.abort();
+    state.currentAbort = null;
+  }
+  hideStopButton();
+  enable('#btn-scan'); enable('#btn-verify-all');
+  if (state.candidates.filter(c => c.count_verified && c.count_result === 0).length > 0)
+    enable('#btn-execute');
+  $('#info-text').textContent = '操作已终止';
+}
+
+// ── Scan ──
+$('#btn-scan').onclick = async () => {
+  const selections = getSelections();
+  const cutoffDays = parseInt($('#cutoff-days').value) || 7;
+  state.cutoffDays = cutoffDays;
+  if (selections.length === 0) return;
+
+  disable('#btn-scan'); disable('#btn-verify-all'); disable('#btn-execute'); showStopButton();
+  state.currentAbort = new AbortController();
+  state.executeCompleted = new Set();
+  $('#info-text').textContent = '正在扫描...';
+  renderScanning();
+
+  try {
+    const res = await api('/api/scan', {
+      method:'POST', body:JSON.stringify({selections, cutoff_days:cutoffDays, partition_types: state.scanScope}),
+      signal: state.currentAbort.signal,
+    });
+
+    if (!res.ok) {
+      if (res.error && res.error.includes('abort')) { /* aborted - do nothing */ }
+      else renderError('扫描失败: '+(res.error||'未知错误'));
+      return;
+    }
+
+    state.candidates = res.candidates;
+    hideStopButton(); state.currentAbort = null;
+    enable('#btn-scan');
+    if (res.candidates.length > 0) enable('#btn-verify-all');
+    disable('#btn-execute');
+    $('#info-text').textContent = '扫描完成，找到 '+res.total_candidates+' 个候选分区';
+    renderScanResults(res);
+  } catch(e) {
+    if (e.name !== 'AbortError') renderError('扫描失败: '+e.message);
+    hideStopButton(); state.currentAbort = null;
+    enable('#btn-scan');
+  }
+};
+
+function renderScanning() {
+  $('#main-body').innerHTML =
+    '<div class="empty-state"><span class="spinner" style="width:24px;height:24px"></span><div style="margin-top:12px">扫描中...</div></div>';
+}
+
+function renderScanResults(res) {
+  let html = '';
+  // Stats
+  html += '<div class="stats-bar" style="margin-bottom:16px">' +
+    '<div class="stat-card total"><div class="stat-num">'+res.total_candidates+'</div><div class="stat-label">候选空分区</div></div>' +
+    '<div class="stat-card" style="background:var(--warn-bg);border-color:var(--warn-border)"><div class="stat-num">'+res.errors.length+'</div><div class="stat-label">扫描错误</div></div>' +
+    '<div class="stat-card"><div class="stat-num">'+res.cutoff_days+'</div><div class="stat-label">天前阈值</div></div>' +
+    '<div class="stat-card"><div class="stat-num">'+res.cutoff_date+'</div><div class="stat-label">截止日期</div></div>' +
+  '</div>';
+
+  // 按库/表分组统计
+  const groups = {};
+  for (const c of res.candidates) {
+    const key = c.db + '.' + c.table;
+    if (!groups[key]) groups[key] = { db: c.db, table: c.table, total: 0, need_opt: 0, already_opt: 0 };
+    groups[key].total++;
+    if (c.already_optimized) groups[key].already_opt++;
+    else groups[key].need_opt++;
+  }
+  const groupList = Object.values(groups).sort((a, b) => b.total - a.total || a.db.localeCompare(b.db) || a.table.localeCompare(b.table));
+  html += '<div style="margin-bottom:8px"><span style="font-size:12px;font-weight:600;color:var(--text-secondary);text-transform:uppercase;letter-spacing:.04em">按库/表统计 (' + groupList.length + ' 张表)</span></div>';
+  html += '<table class="data-table" style="margin-bottom:16px"><thead><tr>' +
+    '<th>库</th><th>表</th><th style="text-align:center">候选分区</th><th style="text-align:center">待优化</th><th style="text-align:center">已最优</th>' +
+  '</tr></thead><tbody>';
+  for (const g of groupList) {
+    html += '<tr>' +
+      '<td class="mono">' + g.db + '</td>' +
+      '<td class="mono">' + g.table + '</td>' +
+      '<td style="text-align:center">' + g.total + '</td>' +
+      '<td style="text-align:center;color:var(--warn);font-weight:600">' + (g.need_opt > 0 ? g.need_opt : '-') + '</td>' +
+      '<td style="text-align:center;color:var(--text-muted)">' + (g.already_opt > 0 ? g.already_opt : '-') + '</td>' +
+    '</tr>';
+  }
+  html += '</tbody></table>';
+
+  if (res.errors.length > 0) {
+    html += '<div class="alert alert-warn">⚠ '+res.errors.join('<br>')+'</div>';
+  }
+
+  if (res.candidates.length === 0) {
+    html += '<div class="empty-state"><div class="icon">✅</div><div>未发现符合条件的空分区</div></div>';
+    $('#main-body').innerHTML = html;
+    return;
+  }
+
+  // Table
+  html += '<table class="data-table"><thead><tr>' +
+    '<th style="width:30px"><input type="checkbox" onclick="toggleAllScanRows(this)" title="全选/取消全选"></th>' +
+    '<th>库</th><th>表</th><th>分区名</th><th>分区类型</th><th>分桶</th><th>结束值</th><th>结束日期</th><th>分区键类型</th><th>分布键</th><th>动态分区</th><th>验证状态</th>' +
+  '</tr></thead><tbody>';
+
+  const sorted = [...res.candidates].sort((a, b) => (a.already_optimized ? 1 : 0) - (b.already_optimized ? 1 : 0));
+  for (const c of sorted) {
+    const isOpt = c.already_optimized;
+    const isColo = c.colocate;
+    const chkDisabled = (isOpt || isColo) ? ' disabled' : '';
+    const chkChecked = (isOpt || isColo) ? '' : ' checked';
+    html += '<tr data-id="'+c.db+'|'+c.table+'|'+c.partition_name+'"'+(isOpt?' class="row-optimized"':'')+'>' +
+      '<td><input type="checkbox" class="scan-chk"'+chkChecked+chkDisabled+' data-id="'+c.db+'|'+c.table+'|'+c.partition_name+'"></td>' +
+      '<td class="mono">'+c.db+'</td>' +
+      '<td class="mono">'+c.table+'</td>' +
+      '<td class="mono">'+c.partition_name+'</td>' +
+      '<td><span class="badge '+(c.partition_type==='LIST'?'badge-dyn':'badge-pending')+'">'+(c.partition_type||'RANGE')+'</span></td>' +
+      '<td>'+(isColo ? '<span class="badge badge-data" title="Colocate 表不可修改分桶数">colocate</span> ' : '')+(isOpt ? '<span class="badge badge-empty">1 ✓ 已最优</span>' : '<span class="badge badge-pending">'+c.buckets+'</span>')+'</td>' +
+      '<td class="mono" style="font-size:11px">'+(c.end_key||c.list_values||'')+'</td>' +
+      '<td>'+c.end_date+'</td>' +
+      '<td style="font-size:11px">'+c.key_types+'</td>' +
+      '<td class="mono" style="font-size:11px">'+c.dist_key+'</td>' +
+      '<td>'+(c.dynamic_partition?'<span class="badge badge-dyn">动态</span>':'')+'</td>' +
+      '<td><span class="badge badge-pending">未验证</span></td>' +
+    '</tr>';
+  }
+  html += '</tbody></table>';
+
+  // Range details in expandable rows? Keep it simple.
+  $('#main-body').innerHTML = html;
+}
+
+// ── Verify (SSE streaming, 仅选中且未验证分区) ──
+$('#btn-verify-all').onclick = async () => {
+  const selected = getSelectedPartitions().filter(c => !c.already_optimized && !c.count_verified);
+  if (selected.length === 0) {
+    alert('没有选中需要验证的分区（已最优、已验证或未勾选的分区已跳过）');
+    return;
+  }
+  disable('#btn-verify-all'); disable('#btn-execute'); disable('#btn-scan'); showStopButton();
+  state.currentAbort = new AbortController();
+  $('#info-text').textContent = '验证中 0/' + selected.length + '...';
+
+  const parts = selected.map(c => ({
+    db:c.db, table:c.table, partition_name:c.partition_name,
+  }));
+
+  let verified = 0;
+  try {
+    const response = await fetch('/api/verify-stream', {
+      method:'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({partitions:parts}),
+      signal: state.currentAbort.signal,
+    });
+
+    await consumeSSE(response,
+      (data) => {
+        verified++;
+        updateVerifyRow(data);
+        // Update cache
+        const c = state.candidates.find(x => x.db===data.db && x.table===data.table && x.partition_name===data.partition_name);
+        if (c) { c.count_verified = true; c.count_result = data.count; }
+        $('#info-text').textContent = '验证中 ' + verified + '/' + parts.length + '...';
+      },
+      (summary) => {
+        // 验证完成后：自动勾选空分区，取消勾选有数据的分区
+        document.querySelectorAll('.scan-chk:not([disabled])').forEach(chk => {
+          if (!chk.dataset.id) return;
+          const c = state.candidates.find(x => (x.db+'|'+x.table+'|'+x.partition_name) === chk.dataset.id);
+          chk.checked = c && c.count_verified && c.count_result === 0;
+        });
+        // Update stats
+        let html = $('#main-body').innerHTML;
+        html = html.replace(/<div class="stats-bar"[^>]*>[\s\S]*?<\/div>/,
+          '<div class="stats-bar" style="margin-bottom:16px">' +
+          '<div class="stat-card empty"><div class="stat-num">'+summary.empty_count+'</div><div class="stat-label">确认空分区</div></div>' +
+          '<div class="stat-card data"><div class="stat-num">'+summary.data_count+'</div><div class="stat-label">有数据 ⚠</div></div>' +
+          '<div class="stat-card error"><div class="stat-num">'+summary.error_count+'</div><div class="stat-label">验证错误</div></div>' +
+          '<div class="stat-card total"><div class="stat-num">'+summary.total+'</div><div class="stat-label">总计</div></div>' +
+          '</div>');
+        $('#main-body').innerHTML = html;
+        if (summary.empty_count > 0) enable('#btn-execute');
+        $('#info-text').textContent = '验证完成: '+summary.empty_count+' 个空分区, '+summary.data_count+' 个有数据, '+summary.error_count+' 个错误';
+      }
+    );
+  } catch(e) {
+    if (e.name !== 'AbortError') alert('验证失败: ' + e.message);
+  }
+  hideStopButton(); state.currentAbort = null;
+  enable('#btn-scan'); enable('#btn-verify-all');
+};
+
+// ── Execute (SSE streaming, 仅选中且验证为空的分区) ──
+$('#btn-execute').onclick = async () => {
+  const allEmpty = getSelectedPartitions().filter(c => c.count_verified && c.count_result === 0);
+  const emptyParts = allEmpty.filter(c => !state.executeCompleted.has(c.db+'|'+c.table+'|'+c.partition_name));
+  if (emptyParts.length === 0) {
+    alert('没有需要执行的分区（可能已全部完成或未选中）');
+    return;
+  }
+
+  const msg = emptyParts.length === allEmpty.length
+    ? '确认对 '+emptyParts.length+' 个空分区执行 DROP + ADD (BUCKETS=1) 操作？\n\n此操作不可撤销！'
+    : '恢复执行剩余 '+emptyParts.length+' 个分区（共 '+allEmpty.length+' 个，已完成 '+(allEmpty.length-emptyParts.length)+' 个）？';
+  if (!confirm(msg)) return;
+
+  disable('#btn-execute'); disable('#btn-verify-all'); disable('#btn-scan'); showStopButton();
+  state.currentAbort = new AbortController();
+  $('#info-text').textContent = '执行中 0/' + emptyParts.length + '...';
+
+  const parts = emptyParts.map(c => ({
+    db:c.db, table:c.table, partition_name:c.partition_name,
+    start_key: c.start_key, end_key: c.end_key,
+    has_double_dot: c.has_double_dot, key_types: c.key_types,
+    dist_key: c.dist_key, dynamic_partition: c.dynamic_partition,
+    partition_type: c.partition_type,
+    list_values: c.list_values,
+    buckets: c.buckets,
+    already_optimized: c.already_optimized,
+    partition_key: c.partition_key,
+    data_size: c.data_size,
+    range_str: c.range_str,
+  }));
+
+  let completed = 0;
+  let logLines = [];
+  try {
+    const response = await fetch('/api/execute-stream', {
+      method:'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({partitions:parts}),
+      signal: state.currentAbort.signal,
+    });
+
+    await consumeSSE(response,
+      (data) => {
+        completed++;
+        updateExecuteRow(data);
+        if (data.ok && data.partition_name)
+          state.executeCompleted.add(data.db+'|'+data.table+'|'+data.partition_name);
+        const icon = data.ok ? '✓' : '✗';
+        logLines.push(icon + ' ' + data.db + '.' + data.table + ' / ' + (data.partition_name || '') + ' [' + data.step + ']' + (data.error ? ' — ' + data.error : ''));
+        $('#info-text').textContent = '执行中 ' + completed + '/' + emptyParts.length + '...';
+      },
+      (summary) => {
+        let html = '<div class="stats-bar" style="margin-bottom:16px">' +
+          '<div class="stat-card" style="background:var(--success-bg);border-color:var(--success-border)"><div class="stat-num" style="color:var(--success)">'+summary.success+'</div><div class="stat-label">成功</div></div>' +
+          '<div class="stat-card" style="background:var(--danger-bg);border-color:var(--danger-border)"><div class="stat-num" style="color:var(--danger)">'+summary.fail+'</div><div class="stat-label">失败</div></div>' +
+          '<div class="stat-card total"><div class="stat-num">'+summary.total+'</div><div class="stat-label">总计</div></div>' +
+        '</div>';
+        html += '<div class="exec-log">' + logLines.join('\n') + '</div>';
+        $('#main-body').innerHTML = html;
+        if (summary.audit_dir) {
+            logLines.push('-- 审计目录: ' + summary.audit_dir);
+          }
+          $('#info-text').textContent = '执行完成: '+summary.success+' 成功, '+summary.fail+' 失败';
+          if (summary.audit_dir) {
+            $('#info-text').textContent += ' | 审计: ' + summary.audit_dir;
+          }
+      }
+    );
+  } catch(e) {
+    if (e.name !== 'AbortError') alert('执行失败: ' + e.message);
+  }
+  hideStopButton(); state.currentAbort = null;
+  enable('#btn-scan'); disable('#btn-execute'); disable('#btn-verify-all');
+};
+
+function renderError(msg) {
+  $('#main-body').innerHTML = '<div class="alert alert-error">'+msg+'</div>';
+}
+
+// ── Init ──
+$('#cutoff-days').onchange = () => { state.cutoffDays = parseInt($('#cutoff-days').value) || 7; };
+</script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+doris_partition_optimize/
+/tmp/
+.env
